@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from redis.asyncio import Redis
 
 from app.api.router import router as agent_router
+from app.infrastructure.concurrency_limiter import AgentConcurrencyLimiter
 from app.infrastructure.database import (
     init_db,
     recover_interrupted_tasks,
@@ -63,18 +64,29 @@ async def lifespan(app: FastAPI):
 
         agent_service = AgentService(runtime=runtime)
 
-        # 5. 将 Service 放入 FastAPI 应用状态
+        # 5. 创建全局 Agent 并发限制器
+
+        agent_concurrency_limiter = AgentConcurrencyLimiter(
+            max_active=2,
+            max_waiting=2,
+            wait_timeout=5.0,
+        )
+
+        # 6. 将 Service 放入 FastAPI 应用状态
         app.state.agent_service = agent_service
         app.state.index_service = index_service
         app.state.redis_client = redis_client
         app.state.retriever = retriever
+        app.state.agent_concurrency_limiter = (
+            agent_concurrency_limiter
+        )
 
         logging.info("RAG system initialized successfully")
 
         yield
 
     finally:
-        # 6. 应用关闭时释放 Redis 连接
+        # 7. 应用关闭时释放 Redis 连接
         await redis_client.aclose()
 
 

@@ -1,4 +1,3 @@
-
 package consumer
 
 import (
@@ -18,7 +17,18 @@ import (
 	amqp "github.com/rabbitmq/amqp091-go"
 )
 
-const consumerTag = "workflow-consumer"
+const (
+	consumerTag = "workflow-consumer"
+
+	// 固定 Worker 数量。
+	workerCount = 2
+
+	// 本地等待队列容量。
+	queueCapacity = 2
+
+	// 最多允许 Worker 执行数 + 本地等待数条未确认消息。
+	prefetchCount = workerCount + queueCapacity
+)
 
 var ErrDeliverySettlement = errors.New(
 	"rabbitmq delivery settlement failed",
@@ -32,11 +42,18 @@ type Consumer struct {
 	started chan struct{}
 	done    chan struct{}
 
+	// stopping：停止 Dispatcher 接收新消息。
+	// forced：强制停止，不再启动本地队列中的任务。
 	stopping atomic.Bool
+	forced   atomic.Bool
 
-	mu           sync.Mutex
-	activeCancel context.CancelFunc
-	runErr       error
+	mu sync.Mutex
+
+	// 每个 Worker 同一时刻最多执行一个 Workflow。
+	// 用 Worker ID 管理其当前 Workflow 的父 Context。
+	activeCancels map[int]context.CancelFunc
+
+	runErr error
 
 	acceptMu      sync.Mutex
 	acceptStopped bool
@@ -61,10 +78,11 @@ func NewConsumer(
 		started:       make(chan struct{}),
 		done:          make(chan struct{}),
 		stopRequested: make(chan struct{}),
+		activeCancels: make(map[int]context.CancelFunc),
 	}
 }
 
-// logWithRunID 统一 Consumer 日志格式
+// logWithRunID 统一 Consumer 日志格式。
 func logWithRunID(runID string, format string, args ...interface{}) {
 	log.Printf(
 		"[run_id=%s] %s",
@@ -73,8 +91,9 @@ func logWithRunID(runID string, format string, args ...interface{}) {
 	)
 }
 
-// ack 确认 RabbitMQ 消息
-func (c *Consumer) ack(delivery amqp.Delivery) error {
+// ack 确认 RabbitMQ 消息。
+func (c *Consumer) ack(delivery amqp.Delivery,
+) error {
 	if err := delivery.Ack(false); err != nil {
 		return fmt.Errorf(
 			"%w: ack message: %v",
@@ -86,7 +105,7 @@ func (c *Consumer) ack(delivery amqp.Delivery) error {
 	return nil
 }
 
-// nack 拒绝 RabbitMQ 消息，可以选择是否重新入队
+// nack 拒绝 RabbitMQ 消息，可以选择是否重新入队。
 func (c *Consumer) nack(
 	delivery amqp.Delivery,
 	requeue bool,
@@ -102,7 +121,7 @@ func (c *Consumer) nack(
 	return nil
 }
 
-// reject 拒绝无效消息，可以选择是否重新入队
+// reject 拒绝无效消息，可以选择是否重新入队。
 func (c *Consumer) reject(
 	delivery amqp.Delivery,
 	requeue bool,
@@ -118,14 +137,31 @@ func (c *Consumer) reject(
 	return nil
 }
 
-func (c *Consumer) Run(ctx context.Context) (runErr error) {
+// Run 启动 Consumer Dispatcher 和固定数量的 Worker。
+func (c *Consumer) Run(ctx context.Context,
+) (runErr error) {
+	var workerWG sync.WaitGroup
+
+	// 无论正常退出还是异常退出，都必须等待 Worker 收尾。
 	defer func() {
+		workerWG.Wait()
+
 		c.mu.Lock()
 		c.runErr = runErr
 		c.mu.Unlock()
 
 		close(c.done)
 	}()
+
+	// RabbitMQ 最多向当前 Consumer 推送 4 条未确认消息：
+	// 2 条正在执行，最多 2 条等待执行。
+	if err := c.channel.Qos(
+		prefetchCount,
+		0,
+		false,
+	); err != nil {
+		return fmt.Errorf("configure consumer qos: %w", err)
+	}
 
 	deliveries, err := c.channel.Consume(
 		"workflow.run",
@@ -140,6 +176,24 @@ func (c *Consumer) Run(ctx context.Context) (runErr error) {
 		return fmt.Errorf("start consuming message: %w", err)
 	}
 
+	// 本地有界等待队列。
+	jobs := make(chan amqp.Delivery, queueCapacity)
+
+	// Worker 执行过程中如果发生 ACK/NACK 等结算错误，
+	// 通知 Dispatcher 停止接收任务。
+	workerErr := make(chan error, 1)
+
+	// 启动固定数量的 Worker。
+	for workerID := 0; workerID < workerCount; workerID++ {
+		workerWG.Add(1)
+
+		go func(id int) {
+			defer workerWG.Done()
+
+			c.worker(id, jobs, workerErr)
+		}(workerID)
+	}
+
 	close(c.started)
 
 	// 监听 Consumer 生命周期 Context。
@@ -152,6 +206,8 @@ func (c *Consumer) Run(ctx context.Context) (runErr error) {
 					"stop accepting after context cancellation failed: %v",
 					err,
 				)
+
+				c.ForceStop()
 			}
 
 		case <-c.done:
@@ -159,13 +215,28 @@ func (c *Consumer) Run(ctx context.Context) (runErr error) {
 		}
 	}()
 
-	log.Println("consumer started, waiting for workflow messages")
+	log.Printf(
+		"consumer started, workers=%d queue_capacity=%d prefetch=%d",
+		workerCount,
+		queueCapacity,
+		prefetchCount,
+	)
 
+	var dispatchErr error
+
+dispatchLoop:
 	for {
 		select {
 		case <-c.stopRequested:
-			log.Println("consumer received stop request")
-			return nil
+			log.Println("consumer dispatcher received stop request")
+			break dispatchLoop
+
+		case err := <-workerErr:
+			dispatchErr = err
+			log.Printf("worker reported fatal error: %v", err)
+
+			c.ForceStop()
+			break dispatchLoop
 
 		case delivery, ok := <-deliveries:
 			if !ok {
@@ -173,64 +244,154 @@ func (c *Consumer) Run(ctx context.Context) (runErr error) {
 				stopped := c.acceptStopped
 				c.acceptMu.Unlock()
 
-				if stopped {
-					log.Println("rabbitmq consumer stopped gracefully")
-					return nil
+				if stopped || c.stopping.Load() {
+					log.Println("rabbitmq consumer stopped")
+					break dispatchLoop
 				}
 
-				return fmt.Errorf(
+				dispatchErr = errors.New(
 					"rabbitmq deliveries channel closed unexpectedly",
 				)
+
+				break dispatchLoop
 			}
 
-			// 检查停止状态和登记活动任务必须在同一把锁内。
-			// 防止 ForceStop 和 Run 之间出现任务启动竞态。
-			c.mu.Lock()
-
+			// 如果已经停止接收，则不再把新消息交给 Worker。
 			if c.stopping.Load() {
-				c.mu.Unlock()
-
 				log.Println(
 					"consumer stopping, leaving delivery unacknowledged",
 				)
-				return nil
+				break dispatchLoop
 			}
 
-			// 父 Context：只负责 E08 服务关闭。
-			shutdownCtx, cancel := context.WithCancel(context.Background())
-			c.activeCancel = cancel
+			// 把消息放入有界队列。
+			// 队列满时 Dispatcher 会阻塞，不会继续无限接收消息。
+			select {
+			case jobs <- delivery:
+				log.Printf(
+					"delivery dispatched, waiting_queue=%d",
+					len(jobs),
+				)
 
+			case <-c.stopRequested:
+				log.Println(
+					"consumer stopping before delivery dispatch, leaving message unacknowledged",
+				)
+				break dispatchLoop
+			}
+		}
+	}
+
+	// 关闭任务队列：
+	// 正常停止时，Worker 会继续处理已经进入队列的任务。
+	// 强制停止时，Worker 会跳过尚未开始的任务。
+	// 关闭任务队列：
+	close(jobs)
+
+	// 等待所有 Worker 退出。
+	// 确保所有 Worker 都已经完成错误上报。
+	workerWG.Wait()
+
+	// 防止 Dispatcher 先选中 stopRequested，
+	// 导致 Worker 已经上报的结算错误没有被记录。
+	if dispatchErr == nil {
+		select {
+		case err := <-workerErr:
+			dispatchErr = err
+
+			log.Printf(
+				"worker reported fatal error during shutdown: %v",
+				err,
+			)
+
+		default:
+		}
+	}
+
+	if dispatchErr != nil {
+		return dispatchErr
+	}
+
+	return nil
+}
+
+// worker 是固定数量的任务执行单元。
+// 每个 Worker 同一时刻只执行一个 Workflow。
+// worker 是固定数量的任务执行单元。
+// 每个 Worker 同一时刻只执行一个 Workflow。
+func (c *Consumer) worker(
+	workerID int,
+	jobs <-chan amqp.Delivery,
+	workerErr chan<- error,
+) {
+	c.workerWithHandler(workerID, jobs, workerErr, c.handleDelivery)
+}
+
+// workerWithHandler 允许测试注入任务处理函数。
+// 生产环境仍然使用 c.handleDelivery。
+func (c *Consumer) workerWithHandler(
+	workerID int,
+	jobs <-chan amqp.Delivery,
+	workerErr chan<- error,
+	handler func(context.Context, amqp.Delivery) error,
+) {
+	for delivery := range jobs {
+		c.mu.Lock()
+
+		// 强制停止后，不再启动队列中尚未执行的任务。
+		if c.forced.Load() {
 			c.mu.Unlock()
 
-			// 串行执行 Workflow。
-			if err := c.handleDelivery(shutdownCtx, delivery); err != nil {
-				log.Printf("handle delivery failed: %v", err)
+			log.Printf(
+				"worker=%d skipping queued delivery because consumer is forced to stop",
+				workerID,
+			)
 
-				if errors.Is(err, ErrDeliverySettlement) {
-					c.mu.Lock()
-					c.activeCancel = nil
-					c.mu.Unlock()
+			continue
+		}
 
-					cancel()
+		workflowCtx, cancel := context.WithCancel(
+			context.Background(),
+		)
 
-					return fmt.Errorf(
-						"consumer stopped because message settlement failed: %w",
-						err,
-					)
-				}
+		c.activeCancels[workerID] = cancel
+
+		c.mu.Unlock()
+
+		log.Printf("worker=%d started workflow", workerID)
+
+		err := handler(workflowCtx, delivery)
+
+		c.mu.Lock()
+		delete(c.activeCancels, workerID)
+		c.mu.Unlock()
+
+		cancel()
+
+		log.Printf("worker=%d finished workflow", workerID)
+
+		if err != nil {
+			log.Printf(
+				"worker=%d handle delivery failed: %v",
+				workerID,
+				err,
+			)
+		}
+
+		if errors.Is(err, ErrDeliverySettlement) {
+			select {
+			case workerErr <- err:
+			default:
 			}
 
-			// 当前 Workflow 已经结束，清理活动任务。
-			c.mu.Lock()
-			c.activeCancel = nil
-			c.mu.Unlock()
-
-			cancel()
+			c.ForceStop()
+			return
 		}
 	}
 }
 
-func (c *Consumer) StopAccepting(ctx context.Context) error {
+func (c *Consumer) StopAccepting(ctx context.Context,
+) error {
 	select {
 	case <-c.started:
 
@@ -271,7 +432,7 @@ func (c *Consumer) StopAccepting(ctx context.Context) error {
 	default:
 	}
 
-	// 与 Run 的任务登记互斥。
+	// 与 ForceStop 及 Dispatcher 的停止状态协调。
 	c.mu.Lock()
 
 	if err := c.channel.Cancel(consumerTag, false); err != nil {
@@ -298,33 +459,45 @@ func (c *Consumer) StopAccepting(ctx context.Context) error {
 	return nil
 }
 
+// ForceStop 强制停止 Consumer。
+// 取消所有正在执行的 Workflow，但不强制杀死 goroutine。
 func (c *Consumer) ForceStop() {
 	c.mu.Lock()
 
-	// 阻止 Run 登记新的 Workflow。
 	c.stopping.Store(true)
+	c.forced.Store(true)
 
 	c.stopSignalOnce.Do(func() {
 		close(c.stopRequested)
 	})
 
-	// 取消父 Context，子 Context 也会随之取消。
-	cancel := c.activeCancel
+	// 收集所有活动 Worker 的取消函数。
+	cancels := make([]context.CancelFunc, 0, len(c.activeCancels))
+
+	for _, cancel := range c.activeCancels {
+		cancels = append(cancels, cancel)
+	}
 
 	c.mu.Unlock()
 
-	if cancel == nil {
+	if len(cancels) == 0 {
 		log.Println("force stop: no active workflow")
 		return
 	}
 
-	// 这里只发送 Context 取消信号，不强制杀死 goroutine。
-	cancel()
+	// 锁外发送取消信号。
+	for _, cancel := range cancels {
+		cancel()
+	}
 
-	log.Println("force stop: cancellation signal sent to active workflow")
+	log.Printf(
+		"force stop: cancellation signals sent to %d active workflows",
+		len(cancels),
+	)
 }
 
-func (c *Consumer) Wait(ctx context.Context) error {
+func (c *Consumer) Wait(ctx context.Context,
+) error {
 	select {
 	case <-c.done:
 		c.mu.Lock()
