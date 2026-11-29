@@ -12,7 +12,7 @@ func corsMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.Header("Access-Control-Allow-Origin", "http://localhost:5173")
 		c.Header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-		c.Header("Access-Control-Allow-Headers", "Origin, Content-Type, Accept, Authorization, Idempotency-Key")
+		c.Header("Access-Control-Allow-Headers", "Origin, Content-Type, Accept, Authorization, Idempotency-Key,Last-Event-ID")
 
 		// 浏览器可能先发送 OPTIONS 预检请求
 		if c.Request.Method == http.MethodOptions {
@@ -32,6 +32,7 @@ func NewRouter(app *bootstrap.App) *gin.Engine {
 	handler := NewWorkflowHandler(
 		app.DB,
 		app.RunRepo,
+		app.EventRepo,
 		app.CancelManager,
 	)
 
@@ -56,6 +57,11 @@ func NewRouter(app *bootstrap.App) *gin.Engine {
 	router.POST(
 		"/api/workflow/run/:run_id/cancel",
 		handler.CancelRun,
+	)
+
+	router.GET(
+		"/api/workflow/run/:run_id/events",
+		handler.StreamRunEvents,
 	)
 
 	return router

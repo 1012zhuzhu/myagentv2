@@ -207,6 +207,7 @@ func NewApp(pythonBaseURL string) (*App, error) {
 		consumerChannel,
 		engine,
 		runRepo,
+		eventRepo,
 		cancelManager,
 	)
 

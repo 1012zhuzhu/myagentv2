@@ -34,10 +34,16 @@ var ErrDeliverySettlement = errors.New(
 	"rabbitmq delivery settlement failed",
 )
 
+// EventWriter 定义 Consumer 所需的事件写入能力。
+type EventWriter interface {
+	AppendEvent(event *domain.WorkflowEvent) error
+}
+
 type Consumer struct {
-	channel *amqp.Channel
-	engine  *workflow.Engine
-	runRepo *repository.RunRepository
+	channel   *amqp.Channel
+	engine    *workflow.Engine
+	runRepo   *repository.RunRepository
+	eventRepo EventWriter
 
 	started chan struct{}
 	done    chan struct{}
@@ -68,12 +74,14 @@ func NewConsumer(
 	channel *amqp.Channel,
 	engine *workflow.Engine,
 	runRepo *repository.RunRepository,
+	eventRepo EventWriter,
 	cancelManager *cancellation.Manager,
 ) *Consumer {
 	return &Consumer{
 		channel:       channel,
 		engine:        engine,
 		runRepo:       runRepo,
+		eventRepo:     eventRepo,
 		cancelManager: cancelManager,
 		started:       make(chan struct{}),
 		done:          make(chan struct{}),
@@ -91,9 +99,46 @@ func logWithRunID(runID string, format string, args ...interface{}) {
 	)
 }
 
+// appendRunEvent 写入 Run 生命周期事件。
+// 事件写入失败只记录日志，不影响 Run 的执行结果。
+func (c *Consumer) appendRunEvent(
+	runID string,
+	eventType string,
+	payload interface{},
+) {
+	if c.eventRepo == nil {
+		logWithRunID(runID, "WARNING: event repository is nil")
+		return
+	}
+
+	payloadBytes, err := json.Marshal(payload)
+	if err != nil {
+		logWithRunID(
+			runID,
+			"WARNING: marshal event payload failed: %v",
+			err,
+		)
+		return
+	}
+
+	event := &domain.WorkflowEvent{
+		RunID:     runID,
+		EventType: eventType,
+		Payload:   string(payloadBytes),
+	}
+
+	if err := c.eventRepo.AppendEvent(event); err != nil {
+		logWithRunID(
+			runID,
+			"WARNING: append event %s failed: %v",
+			eventType,
+			err,
+		)
+	}
+}
+
 // ack 确认 RabbitMQ 消息。
-func (c *Consumer) ack(delivery amqp.Delivery,
-) error {
+func (c *Consumer) ack(delivery amqp.Delivery) error {
 	if err := delivery.Ack(false); err != nil {
 		return fmt.Errorf(
 			"%w: ack message: %v",
@@ -138,8 +183,7 @@ func (c *Consumer) reject(
 }
 
 // Run 启动 Consumer Dispatcher 和固定数量的 Worker。
-func (c *Consumer) Run(ctx context.Context,
-) (runErr error) {
+func (c *Consumer) Run(ctx context.Context) (runErr error) {
 	var workerWG sync.WaitGroup
 
 	// 无论正常退出还是异常退出，都必须等待 Worker 收尾。
@@ -285,7 +329,6 @@ dispatchLoop:
 	// 关闭任务队列：
 	// 正常停止时，Worker 会继续处理已经进入队列的任务。
 	// 强制停止时，Worker 会跳过尚未开始的任务。
-	// 关闭任务队列：
 	close(jobs)
 
 	// 等待所有 Worker 退出。
@@ -315,8 +358,6 @@ dispatchLoop:
 	return nil
 }
 
-// worker 是固定数量的任务执行单元。
-// 每个 Worker 同一时刻只执行一个 Workflow。
 // worker 是固定数量的任务执行单元。
 // 每个 Worker 同一时刻只执行一个 Workflow。
 func (c *Consumer) worker(
@@ -390,8 +431,7 @@ func (c *Consumer) workerWithHandler(
 	}
 }
 
-func (c *Consumer) StopAccepting(ctx context.Context,
-) error {
+func (c *Consumer) StopAccepting(ctx context.Context) error {
 	select {
 	case <-c.started:
 
@@ -496,8 +536,7 @@ func (c *Consumer) ForceStop() {
 	)
 }
 
-func (c *Consumer) Wait(ctx context.Context,
-) error {
+func (c *Consumer) Wait(ctx context.Context) error {
 	select {
 	case <-c.done:
 		c.mu.Lock()
@@ -739,6 +778,13 @@ func (c *Consumer) handleDelivery(
 
 	logWithRunID(runID, "run claimed successfully")
 
+	// 领取成功后记录 Run 开始事件。
+	c.appendRunEvent(
+		runID,
+		"run.started",
+		map[string]interface{}{},
+	)
+
 	// 7. 创建当前 Run 的子 Context。
 	// 父 Context 被 E08 取消时，子 Context 也会被取消。
 	// 用户主动取消时，只取消当前 Run 的子 Context。
@@ -913,6 +959,15 @@ func (c *Consumer) handleDelivery(
 
 		logWithRunID(runID, "failure status and error saved to database")
 
+		// 失败状态已经持久化，记录失败事件。
+		c.appendRunEvent(
+			runID,
+			"run.failed",
+			map[string]interface{}{
+				"error": executeErr.Error(),
+			},
+		)
+
 		if err := c.ack(delivery); err != nil {
 			return err
 		}
@@ -985,6 +1040,18 @@ func (c *Consumer) handleDelivery(
 			"marshal failure saved, run status updated to failed",
 		)
 
+		// 序列化失败也属于 Run 执行失败。
+		c.appendRunEvent(
+			runID,
+			"run.failed",
+			map[string]interface{}{
+				"error": fmt.Sprintf(
+					"marshal workflow result failed: %v",
+					err,
+				),
+			},
+		)
+
 		return c.ack(delivery)
 	}
 
@@ -1045,6 +1112,13 @@ func (c *Consumer) handleDelivery(
 	logWithRunID(
 		runID,
 		"workflow result saved and run status updated to succeeded",
+	)
+
+	// 成功状态和结果已经持久化，记录完成事件。
+	c.appendRunEvent(
+		runID,
+		"run.completed",
+		map[string]interface{}{},
 	)
 
 	// 12. 持久化成功后，确认消息

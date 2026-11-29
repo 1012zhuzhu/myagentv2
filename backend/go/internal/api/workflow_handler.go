@@ -7,8 +7,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -29,17 +31,20 @@ type RunWorkflowRequest struct {
 type WorkflowHandler struct {
 	db            *sql.DB
 	runRepo       *repository.RunRepository
+	eventRepo     *repository.EventRepository
 	cancelManager *cancellation.Manager
 }
 
 func NewWorkflowHandler(
 	db *sql.DB,
 	runRepo *repository.RunRepository,
+	eventRepo *repository.EventRepository,
 	cancelManager *cancellation.Manager,
 ) *WorkflowHandler {
 	return &WorkflowHandler{
 		db:            db,
 		runRepo:       runRepo,
+		eventRepo:     eventRepo,
 		cancelManager: cancelManager,
 	}
 }
@@ -94,8 +99,6 @@ func (h *WorkflowHandler) GetRun(c *gin.Context) {
 		"error":   run.Error,
 	})
 }
-
-// CancelRun 请求取消指定 Run。
 
 // CancelRun 请求取消指定 Run。
 func (h *WorkflowHandler) CancelRun(c *gin.Context) {
@@ -176,7 +179,6 @@ func (h *WorkflowHandler) CancelRun(c *gin.Context) {
 		"status":  status,
 	})
 }
-
 
 // requestHash 计算一次逻辑请求的内容摘要。
 func requestHash(req RunWorkflowRequest) (string, error) {
@@ -408,4 +410,219 @@ func (h *WorkflowHandler) Run(c *gin.Context) {
 		"conversation_id": req.ConversationID,
 		"status":          "pending",
 	})
+}
+
+// buildSSEEventData 构造 SSE 事件数据。
+//
+// Run 级事件继续发送原始 Payload。
+// 节点级事件额外携带 node_id，供前端定位对应节点。
+func buildSSEEventData(
+	event domain.WorkflowEvent,
+) ([]byte, error) {
+	if event.NodeID == "" {
+		return []byte(event.Payload), nil
+	}
+
+	if !json.Valid([]byte(event.Payload)) {
+		return nil, fmt.Errorf(
+			"invalid event payload: run_id=%s event_seq=%d",
+			event.RunID,
+			event.EventSeq,
+		)
+	}
+
+	data := struct {
+		NodeID  string          `json:"node_id"`
+		Payload json.RawMessage `json:"payload"`
+	}{
+		NodeID:  event.NodeID,
+		Payload: json.RawMessage(event.Payload),
+	}
+
+	return json.Marshal(data)
+}
+
+func (h *WorkflowHandler) StreamRunEvents(c *gin.Context) {
+	runID := c.Param("run_id")
+
+	if runID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success": false,
+			"message": "run_id is required",
+		})
+		return
+	}
+
+	if h.eventRepo == nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"success": false,
+			"message": "event repository is unavailable",
+		})
+		return
+	}
+
+	// 1. 先检查 Run 是否存在。
+	run, err := h.runRepo.GetRunByID(runID)
+
+	if errors.Is(err, sql.ErrNoRows) {
+		c.JSON(http.StatusNotFound, gin.H{
+			"success": false,
+			"message": "run not found",
+		})
+		return
+	}
+
+	if err != nil {
+		log.Printf(
+			"[run_id=%s] query run before SSE failed: %v",
+			runID,
+			err,
+		)
+
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"success": false,
+			"message": "failed to query run",
+		})
+		return
+	}
+
+	// 2. 读取断线重连游标。
+	lastEventID := c.GetHeader("Last-Event-ID")
+
+	var lastSeq int64
+
+	if lastEventID != "" {
+		lastSeq, err = strconv.ParseInt(lastEventID, 10, 64)
+
+		if err != nil || lastSeq < 0 {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"success": false,
+				"message": "invalid Last-Event-ID",
+			})
+			return
+		}
+	}
+
+	// 3. 设置 SSE 响应头。
+	c.Header("Content-Type", "text/event-stream")
+	c.Header("Cache-Control", "no-cache")
+	c.Header("Connection", "keep-alive")
+	c.Header("X-Accel-Buffering", "no")
+
+	c.Status(http.StatusOK)
+	c.Writer.Flush()
+
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
+
+	heartbeat := time.NewTicker(15 * time.Second)
+	defer heartbeat.Stop()
+
+	for {
+		select {
+		case <-c.Request.Context().Done():
+			// 客户端断开连接，只结束事件推送。
+			// 不取消正在执行的 Workflow。
+			log.Printf(
+				"[run_id=%s] SSE client disconnected last_event_id=%d",
+				runID,
+				lastSeq,
+			)
+			return
+
+		case <-heartbeat.C:
+			// SSE 注释帧，保持连接。
+			if _, err := c.Writer.WriteString(": ping\n\n"); err != nil {
+				return
+			}
+
+			c.Writer.Flush()
+
+		case <-ticker.C:
+			// 4. 从 SQLite 获取尚未发送的事件。
+			events, err := h.eventRepo.ListEvents(
+				runID,
+				lastSeq,
+				100,
+			)
+
+			if err != nil {
+				log.Printf(
+					"[run_id=%s] list workflow events failed: %v",
+					runID,
+					err,
+				)
+				return
+			}
+
+			// 5. 按 event_seq 顺序推送事件。
+			for _, event := range events {
+				eventData, err := buildSSEEventData(event)
+				if err != nil {
+					log.Printf(
+						"[run_id=%s] build SSE event data failed: %v",
+						runID,
+						err,
+					)
+					return
+				}
+
+				if _, err := fmt.Fprintf(
+					c.Writer,
+					"id: %d\nevent: %s\ndata: %s\n\n",
+					event.EventSeq,
+					event.EventType,
+					eventData,
+				); err != nil {
+					return
+				}
+
+				c.Writer.Flush()
+
+				// 只有写入成功后才推进游标。
+				lastSeq = event.EventSeq
+			}
+
+			// 当前批次还有事件，下一轮继续读取。
+			if len(events) == 100 {
+				continue
+			}
+
+			// 6. 检查 Run 是否已经进入终态。
+			run, err = h.runRepo.GetRunByID(runID)
+
+			if err != nil {
+				log.Printf(
+					"[run_id=%s] query run during SSE failed: %v",
+					runID,
+					err,
+				)
+				return
+			}
+
+			switch run.Status {
+			case "succeeded", "failed", "cancelled", "interrupted":
+				// 终态意味着不会再有新的 Workflow 节点事件。
+				// 如果事件表中没有对应的终态事件，
+				// 则通过当前 Run 状态通知客户端，避免连接一直等待。
+				if len(events) == 0 {
+					payload, _ := json.Marshal(gin.H{
+						"status":   run.Status,
+						"result":   run.Result,
+						"error":    run.Error,
+						"fallback": true,
+					})
+
+					_, _ = fmt.Fprintf(
+						c.Writer,
+						"event: run.status\ndata: %s\n\n",
+						payload,
+					)
+
+					c.Writer.Flush()
+					return
+				}
+			}
+		}
+	}
 }
