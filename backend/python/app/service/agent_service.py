@@ -1,11 +1,13 @@
-
 import logging
 
 from app.schemas.agentconfig import (
     AgentExecuteRequest,
     AgentExecuteResponse,
 )
+
 from app.agent.runtime import AgentRuntime
+from app.model.base import TokenUsage
+
 
 logger = logging.getLogger(__name__)
 
@@ -29,21 +31,31 @@ class AgentService:
         )
 
         try:
-            output = await self.runtime.execute(request)
+            runtime_result = await self.runtime.execute(request)
+
+            output = runtime_result["output"]
+
+            token_usage = TokenUsage.model_validate(
+                runtime_result.get("token_usage", {})
+            )
 
             logger.info(
-                "Agent execution succeeded run_id=%s node_id=%s",
+                "Agent execution succeeded "
+                "run_id=%s node_id=%s total_tokens=%d",
                 run_id,
                 node_id,
+                token_usage.total_tokens,
             )
 
             return AgentExecuteResponse(
-                output=output
+                output=output,
+                token_usage=token_usage,
             )
 
         except Exception as exc:
             logger.error(
-                "Agent execution failed run_id=%s node_id=%s error=%s",
+                "Agent execution failed "
+                "run_id=%s node_id=%s error=%s",
                 run_id,
                 node_id,
                 exc,

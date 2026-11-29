@@ -1,8 +1,8 @@
-
 package repository
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"my-agent-v2/backend/go/internal/domain"
 	"time"
@@ -176,4 +176,45 @@ func (r *EventRepository) ListEvents(
 	}
 
 	return events, nil
+}
+
+// GetTokenUsage 汇总指定 Run 的所有 Token 用量事件。
+func (r *EventRepository) GetTokenUsage(
+	runID string,
+) (domain.TokenUsage, error) {
+	var total domain.TokenUsage
+
+	rows, err := r.db.Query(`
+		SELECT payload
+		FROM workflow_events
+		WHERE run_id = ?
+		  AND event_type = ?
+		ORDER BY event_seq ASC
+	`, runID, "token.usage")
+	if err != nil {
+		return total, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var payload []byte
+
+		if err := rows.Scan(&payload); err != nil {
+			return total, err
+		}
+
+		var usage domain.TokenUsage
+
+		if err := json.Unmarshal(payload, &usage); err != nil {
+			return total, err
+		}
+
+		total.Add(usage)
+	}
+
+	if err := rows.Err(); err != nil {
+		return total, err
+	}
+
+	return total, nil
 }

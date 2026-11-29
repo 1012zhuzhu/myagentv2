@@ -1,13 +1,18 @@
-
 import json
 import os
 from typing import Any
+
 from dotenv import load_dotenv
 from openai import AsyncOpenAI
 
 load_dotenv()
 
-from app.model.base import ModelResponse, TextResponse, ToolResponse
+from app.model.base import (
+    ModelResponse,
+    TextResponse,
+    ToolResponse,
+    TokenUsage,
+)
 
 from app.schemas.message import (
     Message,
@@ -17,6 +22,7 @@ from app.schemas.message import (
     ToolMessage,
     ToolCall,
 )
+
 from app.schemas.tooldefinition import ToolDefinition
 
 
@@ -35,9 +41,9 @@ class DeepSeekModel:
             api_key=api_key,
             base_url="https://api.deepseek.com",
         )
+
         self.model = model
 
-    # 将项目内部消息转换成 DeepSeek API 消息
     @staticmethod
     def _convert_messages(
         messages: list[Message],
@@ -45,7 +51,6 @@ class DeepSeekModel:
         api_messages = []
 
         for message in messages:
-
             if isinstance(message, SystemMessage):
                 api_messages.append({
                     "role": "system",
@@ -93,10 +98,9 @@ class DeepSeekModel:
                 raise TypeError(
                     f"Unsupported message type: {type(message)}"
                 )
-            
+
         return api_messages
 
-    # 将项目内部工具定义转换成 DeepSeek Function 格式
     @staticmethod
     def _convert_tools(
         tools: list[ToolDefinition],
@@ -113,7 +117,21 @@ class DeepSeekModel:
             for tool in tools
         ]
 
-    # 调用真实模型
+    @staticmethod
+    def _extract_usage(response) -> TokenUsage | None:
+        usage = getattr(response, "usage", None)
+
+        if usage is None:
+            return None
+
+        return TokenUsage(
+            prompt_tokens=usage.prompt_tokens or 0,
+            completion_tokens=usage.completion_tokens or 0,
+            total_tokens=usage.total_tokens or 0,
+            model_calls=1,
+            measured_calls=1,
+        )
+
     async def invoke(
         self,
         messages: list[Message],
@@ -139,6 +157,7 @@ class DeepSeekModel:
             raise ValueError("DeepSeek returned no choices")
 
         result = response.choices[0].message
+        usage = self._extract_usage(response)
 
         # 模型决定调用工具
         if result.tool_calls:
@@ -165,9 +184,13 @@ class DeepSeekModel:
                     )
                 )
 
-            return ToolResponse(tool_calls=tool_calls)
+            return ToolResponse(
+                tool_calls=tool_calls,
+                usage=usage,
+            )
 
         # 模型直接返回文本
         return TextResponse(
             content=result.content or "",
+            usage=usage,
         )

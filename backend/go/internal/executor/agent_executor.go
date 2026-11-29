@@ -1,4 +1,3 @@
-
 package executor
 
 import (
@@ -38,7 +37,8 @@ type PythonErrorResponse struct {
 }
 
 type AgentExecuteResponse struct {
-	Output interface{} `json:"output"`
+	Output     interface{}      `json:"output"`
+	TokenUsage domain.TokenUsage `json:"token_usage"`
 }
 
 func NewAgentExecutor(pythonBaseURL string) *AgentExecutor {
@@ -230,16 +230,30 @@ func (e *AgentExecutor) Execute(
 		return nil, fmt.Errorf("decode agent response: %w", err)
 	}
 
+	// 如果 Python 没有返回模型名，使用本次请求配置中的模型名。
+	if agentResponse.TokenUsage.Model == "" {
+		agentResponse.TokenUsage.Model = config.Model
+	}
+
 	log.Printf(
-		"[run_id=%s node_id=%s] python agent execution succeeded duration=%s",
+		"[run_id=%s node_id=%s] python agent execution succeeded "+
+			"duration=%s model=%s model_calls=%d measured_calls=%d "+
+			"prompt_tokens=%d completion_tokens=%d total_tokens=%d",
 		execCtx.RunID,
 		node.ID,
 		time.Since(start),
+		agentResponse.TokenUsage.Model,
+		agentResponse.TokenUsage.ModelCalls,
+		agentResponse.TokenUsage.MeasuredCalls,
+		agentResponse.TokenUsage.PromptTokens,
+		agentResponse.TokenUsage.CompletionTokens,
+		agentResponse.TokenUsage.TotalTokens,
 	)
 
 	return &domain.NodeExecutionResult{
 		Output:     agentResponse.Output,
 		NextHandle: "output",
+		TokenUsage: agentResponse.TokenUsage,
 	}, nil
 }
 
@@ -262,32 +276,28 @@ func parseAgentConfig(
 	result.SystemPrompt = systemPrompt
 	result.Model = model
 
-	rawTools, exists := config["allowed_tools"]
-	if !exists {
-		result.AllowedTools = []string{}
-		return result, nil
-	}
-
-	tools, ok := rawTools.([]interface{})
-	if !ok {
-		return result, fmt.Errorf("invalid allowed_tools")
-	}
-
-	result.AllowedTools = make([]string, 0, len(tools))
-
-	for _, tool := range tools {
-		toolName, ok := tool.(string)
+	if rawTools, exists := config["allowed_tools"]; exists {
+		tools, ok := rawTools.([]interface{})
 		if !ok {
-			return result, fmt.Errorf("allowed_tools must contain strings")
+			return result, fmt.Errorf("invalid allowed_tools")
 		}
 
-		result.AllowedTools = append(
-			result.AllowedTools,
-			toolName,
-		)
+		result.AllowedTools = make([]string, 0, len(tools))
+
+		for _, rawTool := range tools {
+			tool, ok := rawTool.(string)
+			if !ok {
+				return result, fmt.Errorf(
+					"allowed_tools must contain strings",
+				)
+			}
+
+			result.AllowedTools = append(
+				result.AllowedTools,
+				tool,
+			)
+		}
 	}
 
 	return result, nil
 }
-
-var _ Executor = (*AgentExecutor)(nil)

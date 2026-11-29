@@ -190,6 +190,24 @@ func (e *Engine) Execute(
 
 		duration := time.Since(nodeStart)
 
+		// 5.3.1 持久化当前节点的 Token 用量。
+		// 放在 Context 检查和 executeErr 判断之前，
+		// 尽可能保存节点已经成功取得的模型用量。
+		if result != nil && result.TokenUsage.ModelCalls > 0 {
+			if err := e.appendNodeEvent(
+				runID,
+				currentNode.ID,
+				"token.usage",
+				result.TokenUsage,
+			); err != nil {
+				return nil, fmt.Errorf(
+					"record token usage for node %s: %w",
+					currentNode.ID,
+					err,
+				)
+			}
+		}
+
 		// 节点执行结束后再次检查 Context。
 		// 防止节点在取消信号到达后仍返回成功结果，
 		// 导致 Engine 继续推进 Workflow。

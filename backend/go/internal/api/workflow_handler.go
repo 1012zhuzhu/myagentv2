@@ -49,6 +49,7 @@ func NewWorkflowHandler(
 	}
 }
 
+
 func (h *WorkflowHandler) GetRun(c *gin.Context) {
 	runID := c.Param("run_id")
 
@@ -91,14 +92,35 @@ func (h *WorkflowHandler) GetRun(c *gin.Context) {
 		}
 	}
 
+	// 查询当前 Run 的 Token 用量汇总。
+	var tokenUsage domain.TokenUsage
+
+	if h.eventRepo != nil {
+		tokenUsage, err = h.eventRepo.GetTokenUsage(runID)
+		if err != nil {
+			log.Printf(
+				"[run_id=%s] get token usage failed: %v",
+				runID,
+				err,
+			)
+			c.JSON(http.StatusInternalServerError, gin.H{
+				"success": false,
+				"message": "failed to get token usage",
+			})
+			return
+		}
+	}
+
 	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"run_id":  run.RunID,
-		"status":  run.Status,
-		"result":  result,
-		"error":   run.Error,
+		"success":     true,
+		"run_id":      run.RunID,
+		"status":      run.Status,
+		"result":      result,
+		"error":       run.Error,
+		"token_usage": tokenUsage,
 	})
 }
+
 
 // CancelRun 请求取消指定 Run。
 func (h *WorkflowHandler) CancelRun(c *gin.Context) {
