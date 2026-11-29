@@ -1,46 +1,47 @@
 package workflow
 
 import (
-    "testing"
-    "my-agent-v2/backend/go/internal/domain"
+	"testing"
+
+	"my-agent-v2/backend/go/internal/domain"
 )
 
 func TestValidateWorkflowValid(t *testing.T) {
-    wf := domain.Workflow{
-    ID: "workflow-001",
+	wf := domain.Workflow{
+		ID: "workflow-001",
 
-    Nodes: []domain.Node{
-        {
-            ID:   "node-001",
-            Type: "startNode",
-        },
-        {
-            ID:   "node-002",
-            Type: "llmNode",
-        },
-		{
-            ID:   "node-003",
-            Type: "endNode",
-        },
-    },
-
-    Edges: []domain.Edge{
-        {
-            ID:     "edge-002",
-            Source: "node-001",
-            Target: "node-002",
-        },
-		{
-			ID:     "edge-002",
-			Source: "node-002",
-			Target: "node-003",
+		Nodes: []domain.Node{
+			{
+				ID:   "node-001",
+				Type: domain.NodeTypeStart,
+			},
+			{
+				ID:   "node-002",
+				Type: domain.NodeTypeAgent,
+			},
+			{
+				ID:   "node-003",
+				Type: domain.NodeTypeEnd,
+			},
 		},
-    },
-}
 
-    err := ValidateWorkflow(wf)
+		Edges: []domain.Edge{
+			{
+				ID:     "edge-001",
+				Source: "node-001",
+				Target: "node-002",
+			},
+			{
+				ID:     "edge-002",
+				Source: "node-002",
+				Target: "node-003",
+			},
+		},
+	}
 
-    if err != nil {
-        t.Fatalf("expected valid workflow, got error: %v", err)
-    }
+	err := ValidateWorkflow(wf)
+
+	if err != nil {
+		t.Fatalf("expected valid workflow, got error: %v", err)
+	}
 }

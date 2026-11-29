@@ -23,3 +23,4 @@ class AgentExecuteRequest(BaseModel):
 class AgentExecuteResponse(BaseModel):
     output: Any
     token_usage: TokenUsage = Field(default_factory=TokenUsage)
+    context_metrics: dict[str, Any] = Field(default_factory=dict)

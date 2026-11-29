@@ -50,6 +50,7 @@ class AgentService:
             return AgentExecuteResponse(
                 output=output,
                 token_usage=token_usage,
+                context_metrics=runtime_result.get("context_metrics", {}),
             )
 
         except Exception as exc:

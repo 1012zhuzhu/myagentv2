@@ -1,0 +1,23 @@
+﻿{
+    "output":  {
+                   "content":  "{\"go_framework\":\"Gin\",\"go_port\":8080,\"python_framework\":\"FastAPI\",\"rabbitmq_exchange\":\"workflow.exchange\",\"rabbitmq_routing_key\":\"workflow.run\",\"idempotency_rule\":\"è¿å 409\",\"rate_limit\":{\"rps\":10,\"burst\":20},\"model\":\"deepseek-flash\",\"embedding_model\":\"sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2\",\"chunk_config\":{\"chunk_size\":80,\"overlap\":20,\"top_k\":5},\"recent_turns\":4,\"trace_fields\":[\"run_id\",\"node_id\"]}",
+                   "model":  "deepseek-flash"
+               },
+    "token_usage":  {
+                        "prompt_tokens":  2616,
+                        "completion_tokens":  372,
+                        "total_tokens":  2988,
+                        "model_calls":  1,
+                        "measured_calls":  1
+                    },
+    "context_metrics":  {
+                            "strategy":  "summary",
+                            "history_message_count":  202,
+                            "context_message_count":  9,
+                            "recent_turns":  4,
+                            "summary_prompt_tokens":  1492,
+                            "summary_completion_tokens":  1331,
+                            "summary_duration_ms":  5166.801100000157,
+                            "summary_updated":  true
+                        }
+}

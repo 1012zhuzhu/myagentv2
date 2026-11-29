@@ -1,0 +1,23 @@
+﻿{
+    "output":  {
+                   "content":  "{\"go_framework\":\"Gin\",\"go_port\":8080,\"python_framework\":\"FastAPI\",\"agent_endpoint\":\"POST /internal/v1/agent/execute\",\"rabbitmq_exchange\":\"workflow.exchange\",\"rabbitmq_routing_key\":\"workflow.run\",\"outbox_confirm\":\"Publisher Confirm\",\"run_state_source\":\"SQLite\",\"redis_role\":\"ç¼å­åéæµä¼å\",\"idempotency_same_request\":\"è¿åå·²æ Run\",\"idempotency_different_request\":\"è¿å 409\",\"rate_limit_rps\":10,\"rate_limit_burst\":20,\"model\":\"DeepSeek deepseek-flash\",\"tools\":[\"calculator\",\"weather\",\"knowledge_search\"],\"tool_node_max_concurrency\":2,\"vector_database\":\"LanceDB\",\"vector_table\":\"knowledge_vectors\",\"embedding_model\":\"sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2\",\"chunk_size\":80,\"chunk_overlap\":20,\"top_k\":5,\"recent_turns\":4,\"summary_recent_turns\":4,\"isolation_field\":\"conversation_id\",\"trace_fields\":[\"run_id\",\"node_id\"],\"messages_table\":\"ä¿å­æ¶æ¯ JSON\",\"summaries_table\":\"ä¿å­ææ°æè¦ãè¦çæ¸¸æ åç´¯è®¡æè¦ Token\"}",
+                   "model":  "deepseek-flash"
+               },
+    "token_usage":  {
+                        "prompt_tokens":  14257,
+                        "completion_tokens":  643,
+                        "total_tokens":  14900,
+                        "model_calls":  1,
+                        "measured_calls":  1
+                    },
+    "context_metrics":  {
+                            "strategy":  "full",
+                            "history_message_count":  200,
+                            "context_message_count":  200,
+                            "recent_turns":  4,
+                            "summary_prompt_tokens":  0,
+                            "summary_completion_tokens":  0,
+                            "summary_duration_ms":  0,
+                            "summary_updated":  false
+                        }
+}

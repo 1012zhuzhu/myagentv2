@@ -3,8 +3,10 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.agent.context_builder import ContextBuilder
 from app.agent.runtime_impl import LangGraphRuntime
 from app.infrastructure.conversation_store import ConversationStore
+from app.infrastructure.conversation_summary_store import ConversationSummaryStore
 from app.model.base import TextResponse, ToolResponse
 from app.schemas.message import AssistantMessage, ToolCall, ToolMessage, UserMessage
 from app.schemas.tooldefinition import ToolDefinition
@@ -35,7 +37,7 @@ class RecordingModel:
 
 
 def create_runtime(db_path, monkeypatch, model):
-    """跳过 Redis/RAG 初始化，只测试 Runtime 的真实执行链路。"""
+    """跳过 Redis/RAG 初始化，但初始化 Runtime 执行所需的本地依赖。"""
 
     import app.agent.runtime_impl as runtime_module
 
@@ -45,14 +47,27 @@ def create_runtime(db_path, monkeypatch, model):
         lambda: model,
     )
 
+    # 测试固定使用 full 策略，避免依赖外部环境变量
+    monkeypatch.setenv("AGENT_CONTEXT_STRATEGY", "full")
+
     runtime = LangGraphRuntime.__new__(LangGraphRuntime)
+
+    # 原始对话存储
     runtime.conversation_store = ConversationStore(str(db_path))
     runtime.conversation_store.initialize()
+
+    # 上下文构建器
+    runtime.context_builder = ContextBuilder(recent_turns=4)
+
+    # 摘要存储
+    runtime.summary_store = ConversationSummaryStore(str(db_path))
+    runtime.summary_store.initialize()
+
+    # 工具执行依赖
     runtime.tools = []
     runtime.runner = None
 
     return runtime
-
 
 def make_request(conversation_id, run_id, user_input):
     return SimpleNamespace(
