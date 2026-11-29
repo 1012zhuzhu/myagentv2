@@ -1,4 +1,3 @@
-
 package workflow
 
 import (
@@ -28,14 +27,14 @@ func TestEngine_Execute_HelloWorld(t *testing.T) {
 
 	// 2. 注册 StartExecutor 和 EndExecutor
 	if err := registry.Register(
-		"startNode",
+		domain.NodeTypeStart,
 		executor.NewStartExecutor(),
 	); err != nil {
 		t.Fatalf("register start executor failed: %v", err)
 	}
 
 	if err := registry.Register(
-		"endNode",
+		domain.NodeTypeEnd,
 		executor.NewEndExecutor(),
 	); err != nil {
 		t.Fatalf("register end executor failed: %v", err)
@@ -51,11 +50,11 @@ func TestEngine_Execute_HelloWorld(t *testing.T) {
 		Nodes: []domain.Node{
 			{
 				ID:   "start-1",
-				Type: "startNode",
+				Type: domain.NodeTypeStart,
 			},
 			{
 				ID:   "end-1",
-				Type: "endNode",
+				Type: domain.NodeTypeEnd,
 			},
 		},
 		Edges: []domain.Edge{
@@ -63,16 +62,17 @@ func TestEngine_Execute_HelloWorld(t *testing.T) {
 				ID:           "edge-1",
 				Source:       "start-1",
 				Target:       "end-1",
-				SourceHandle: "success",
+				SourceHandle: "output",
 			},
 		},
 	}
 
-	// 5. 执行 Engine，输入 Hello World
+	// 5. 执行 Engine
 	result, err := engine.Execute(
 		context.Background(),
 		wf,
 		"run-1",
+		"conversation-1",
 		"Hello World",
 	)
 	if err != nil {
@@ -131,7 +131,11 @@ func TestEngine_Execute_HelloWorld(t *testing.T) {
 
 		var payload map[string]interface{}
 		if err := json.Unmarshal([]byte(event.Payload), &payload); err != nil {
-			t.Errorf("event %d: invalid JSON payload: %v", i, err)
+			t.Errorf(
+				"event %d: invalid JSON payload: %v",
+				i,
+				err,
+			)
 		}
 	}
 }

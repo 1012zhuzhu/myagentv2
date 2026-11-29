@@ -357,9 +357,10 @@ func (h *WorkflowHandler) Run(c *gin.Context) {
 	}
 
 	payload := domain.WorkflowRunPayload{
-		RunID:    runID,
-		Workflow: domainFlow,
-		Input:    req.Input,
+		RunID:          runID,
+		ConversationID: req.ConversationID,
+		Workflow:       domainFlow,
+		Input:          req.Input,
 	}
 
 	payloadBytes, err := json.Marshal(payload)

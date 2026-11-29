@@ -68,12 +68,14 @@ func (e *Engine) Execute(
 	ctx context.Context,
 	wf domain.Workflow,
 	runID string,
+	conversationID string,
 	input interface{},
 ) (interface{}, error) {
 
 	log.Printf(
-		"[run_id=%s] workflow execution started nodes=%d edges=%d",
+		"[run_id=%s conversation_id=%s] workflow execution started nodes=%d edges=%d",
 		runID,
+		conversationID,
 		len(wf.Nodes),
 		len(wf.Edges),
 	)
@@ -86,11 +88,12 @@ func (e *Engine) Execute(
 
 	// 2. 初始化执行上下文
 	execCtx := &domain.ExecutionContext{
-		RunID:       runID,
-		Input:       input,
-		NodeInputs:  make(map[string]interface{}),
-		NodeOutputs: make(map[string]interface{}),
-		Variables:   make(map[string]interface{}),
+		RunID:          runID,
+		ConversationID: conversationID,
+		Input:          input,
+		NodeInputs:     make(map[string]interface{}),
+		NodeOutputs:    make(map[string]interface{}),
+		Variables:      make(map[string]interface{}),
 	}
 
 	// 3. 建立 Node ID 到 Node 指针的映射
@@ -190,9 +193,7 @@ func (e *Engine) Execute(
 
 		duration := time.Since(nodeStart)
 
-		// 5.3.1 持久化当前节点的 Token 用量。
-		// 放在 Context 检查和 executeErr 判断之前，
-		// 尽可能保存节点已经成功取得的模型用量。
+		// 5.3.1 持久化当前节点的 Token 用量
 		if result != nil && result.TokenUsage.ModelCalls > 0 {
 			if err := e.appendNodeEvent(
 				runID,
@@ -208,9 +209,7 @@ func (e *Engine) Execute(
 			}
 		}
 
-		// 节点执行结束后再次检查 Context。
-		// 防止节点在取消信号到达后仍返回成功结果，
-		// 导致 Engine 继续推进 Workflow。
+		// 节点执行结束后再次检查 Context
 		if err := ctx.Err(); err != nil {
 			log.Printf(
 				"[run_id=%s node_id=%s] node execution interrupted: %v",

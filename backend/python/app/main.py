@@ -60,6 +60,7 @@ async def lifespan(app: FastAPI):
         runtime = LangGraphRuntime(
             redis_client=redis_client,
             retriever=retriever,
+            db_path=str(DB_PATH),
         )
 
         agent_service = AgentService(runtime=runtime)

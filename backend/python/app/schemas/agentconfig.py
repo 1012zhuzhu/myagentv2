@@ -1,3 +1,4 @@
+
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -14,6 +15,7 @@ class AgentConfig(BaseModel):
 class AgentExecuteRequest(BaseModel):
     run_id: str
     node_id: str
+    conversation_id: str
     input: Any
     config: AgentConfig
 

@@ -1,3 +1,4 @@
+
 package executor
 
 import (
@@ -21,10 +22,11 @@ type AgentExecutor struct {
 }
 
 type AgentExecuteRequest struct {
-	RunID  string             `json:"run_id"`
-	NodeID string             `json:"node_id"`
-	Input  interface{}        `json:"input"`
-	Config domain.AgentConfig `json:"config"`
+	RunID          string             `json:"run_id"`
+	NodeID         string             `json:"node_id"`
+	ConversationID string             `json:"conversation_id"`
+	Input          interface{}        `json:"input"`
+	Config         domain.AgentConfig `json:"config"`
 }
 
 type PythonErrorResponse struct {
@@ -37,7 +39,7 @@ type PythonErrorResponse struct {
 }
 
 type AgentExecuteResponse struct {
-	Output     interface{}      `json:"output"`
+	Output     interface{}       `json:"output"`
 	TokenUsage domain.TokenUsage `json:"token_usage"`
 }
 
@@ -98,10 +100,11 @@ func (e *AgentExecutor) Execute(
 	}
 
 	request := AgentExecuteRequest{
-		RunID:  execCtx.RunID,
-		NodeID: node.ID,
-		Input:  input,
-		Config: config,
+		RunID:          execCtx.RunID,
+		NodeID:         node.ID,
+		ConversationID: execCtx.ConversationID,
+		Input:          input,
+		Config:         config,
 	}
 
 	body, err := json.Marshal(request)

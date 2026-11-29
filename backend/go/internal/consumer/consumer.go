@@ -844,6 +844,7 @@ func (c *Consumer) handleDelivery(
 		runCtx,
 		payload.Workflow,
 		payload.RunID,
+		payload.ConversationID,
 		payload.Input,
 	)
 
