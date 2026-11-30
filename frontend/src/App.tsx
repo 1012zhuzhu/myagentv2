@@ -29,6 +29,15 @@ type WorkflowApiResponse =
         message: string
     }
 
+interface TokenUsageResponse {
+    model?: string
+    prompt_tokens?: number
+    completion_tokens?: number
+    total_tokens?: number
+    model_calls?: number
+    measured_calls?: number
+}
+
 interface RunStatusResponse {
     success: boolean
     run_id: string
@@ -39,6 +48,7 @@ interface RunStatusResponse {
     } | null
     error?: string
     message?: string
+    token_usage?: TokenUsageResponse | null
 }
 
 interface CancelRunResponse {
@@ -340,6 +350,9 @@ function App() {
         content: string
     } | null>(null)
 
+    const [runTokenUsage, setRunTokenUsage] =
+        useState<TokenUsageResponse | null>(null)
+
     const handleRun = async () => {
         // 清除上一次 Run 的节点高亮状态
         clearNodeExecutionStatuses()
@@ -348,6 +361,7 @@ function App() {
         setIsCancelling(false)
         setActiveRunId(null)
         setRunMessage(null)
+        setRunTokenUsage(null)
 
         try {
             const savedFlow = saveFlow()
@@ -414,6 +428,9 @@ function App() {
 
             const result =
                 await waitForRunResult(data.run_id)
+
+            // Run 终态查询接口返回整个工作流累计的 Token 用量。
+            setRunTokenUsage(result.token_usage ?? null)
 
             if (result.status === "cancelled") {
                 setRunMessage({
@@ -524,6 +541,7 @@ function App() {
         idempotencyKeyRef.current = null
 
         setRunMessage(null)
+        setRunTokenUsage(null)
     }
 
     const theme = createTheme({
@@ -622,6 +640,65 @@ function App() {
                                     }}
                                 >
                                     {runMessage.content}
+                                </Alert>
+                            )}
+
+                            {runTokenUsage && (
+                                <Alert
+                                    severity="info"
+                                    icon={false}
+                                    sx={{ alignItems: "flex-start" }}
+                                >
+                                    <Stack spacing={1} sx={{ width: "100%" }}>
+                                        <Box sx={{ fontWeight: 700 }}>
+                                            Token 消耗统计
+                                        </Box>
+                                        <Box
+                                            sx={{
+                                                display: "grid",
+                                                gridTemplateColumns: "1fr 1fr",
+                                                gap: 1
+                                            }}
+                                        >
+                                            <Box>
+                                                <Box sx={{ fontSize: 12, opacity: 0.7 }}>
+                                                    Prompt Tokens
+                                                </Box>
+                                                <Box sx={{ fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
+                                                    {(runTokenUsage.prompt_tokens ?? 0).toLocaleString()}
+                                                </Box>
+                                            </Box>
+                                            <Box>
+                                                <Box sx={{ fontSize: 12, opacity: 0.7 }}>
+                                                    Completion Tokens
+                                                </Box>
+                                                <Box sx={{ fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
+                                                    {(runTokenUsage.completion_tokens ?? 0).toLocaleString()}
+                                                </Box>
+                                            </Box>
+                                            <Box>
+                                                <Box sx={{ fontSize: 12, opacity: 0.7 }}>
+                                                    Total Tokens
+                                                </Box>
+                                                <Box sx={{ fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>
+                                                    {(runTokenUsage.total_tokens ?? 0).toLocaleString()}
+                                                </Box>
+                                            </Box>
+                                            <Box>
+                                                <Box sx={{ fontSize: 12, opacity: 0.7 }}>
+                                                    Model Calls
+                                                </Box>
+                                                <Box sx={{ fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
+                                                    {(runTokenUsage.model_calls ?? 0).toLocaleString()}
+                                                </Box>
+                                            </Box>
+                                        </Box>
+                                        <Box sx={{ fontSize: 12, opacity: 0.75 }}>
+                                            模型：{runTokenUsage.model || "未知"}
+                                            {" · "}
+                                            有用量记录的调用：{(runTokenUsage.measured_calls ?? 0).toLocaleString()}
+                                        </Box>
+                                    </Stack>
                                 </Alert>
                             )}
                         </Stack>
